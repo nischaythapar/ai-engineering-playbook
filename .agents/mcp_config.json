@@ -1,0 +1,4 @@
+{
+  "$comment": "Credential-free MCP configuration TEMPLATE. Antigravity loads active MCP servers from ~/.gemini/config/mcp_config.json (global) or plugins/<name>/mcp_config.json (plugin), NOT automatically from workspace .agents/mcp_config.json. See docs/research/mcp-recommendations.md before enabling any server. Never commit tokens, passwords, or API keys here.",
+  "mcpServers": {}
+}
