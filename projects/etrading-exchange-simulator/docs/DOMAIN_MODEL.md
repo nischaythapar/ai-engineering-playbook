@@ -1,26 +1,46 @@
 # Domain Model & Schema Specification
 
-**Status:** Proposed (v1.0)
-**Precision rule:** Zero floating-point types. Prices are `BIGINT` (`price_ticks`); quantities are `BIGINT` (`quantity` lots). See [ADR-0002](./adr/ADR-0002-integer-tick-and-lot-arithmetic.md).
+**Status:** Approved for Milestone 2 (v1.1 — incorporates independent design review resolutions)
+**Precision rule:** Zero floating-point types. Prices are signed 64-bit integer `long` (`price_ticks` / `BIGINT`); quantities are signed 64-bit integer `long` (`quantity` / `BIGINT`). Overflow is guarded via `Math.addExact` / `Math.multiplyExact`. See [ADR-0002](./adr/ADR-0002-integer-tick-and-lot-arithmetic.md).
+
+---
+
+## 0. Package Ownership (`F-05`)
+
+- **`com.nischay.exchange.domain` (pure JDK only):** Immutable value objects (`Symbol`, `OrderId`, `TradeId`, `PriceTicks`, `Quantity`), enums (`OrderSide`, `OrderType`, `TimeInForce`, `OrderStatus`, `InstrumentStatus`, `RejectReason`, `CancelReason`, `EventType`), `Instrument`, `Execution`, immutable snapshots (`BookLevelSnapshot`, `OrderBookSnapshot`), and `Order` (which owns its legal state-transition methods with **no public setters**).
+- **`com.nischay.exchange.engine` (pure JDK + `domain` only):** Mutable single-writer structures (`PriceLevel`, `OrderBook`) and matching orchestration (`MatchingEngine`, commands/results, reversible deltas).
 
 ---
 
 ## 1. Core Value Objects & Enums
 
-| Type | Representation | Constraints |
+| Type | Representation | Constraints & Semantics |
 | :--- | :--- | :--- |
 | `Symbol` | `String` (uppercase ASCII) | Pattern `^[A-Z0-9]{1,12}$`, unique |
-| `PriceTicks` | `long` | `> 0`, aligned to `instrument.tickSizeTicks`, within `[minPriceTicks, maxPriceTicks]` |
-| `Quantity` | `long` | `> 0`, aligned to `instrument.lotSize`, within `[minQuantity, maxQuantity]` |
-| `Side` | enum | `BUY`, `SELL` |
+| `OrderId` | `UUID` | Deterministically derived via `UUID.nameUUIDFromBytes("exchange-sim:order:" + traderId.length() + ":" + traderId + ":" + clientOrderId)` (UTF-8; length-prefixed to prevent delimiter collisions) |
+| `TradeId` | `UUID` | Deterministically derived via `UUID.nameUUIDFromBytes("exchange-sim:trade:" + instrumentId + ":" + engineSeq + ":" + fillIndex)` (UTF-8); unique across instruments, sequences, fills, and restarts (`F-04`) |
+| `PriceTicks` | `long` (full signed 64-bit range internally) | `> 0`; against instrument: `minPriceTicks <= priceTicks <= maxPriceTicks` and `(priceTicks - minPriceTicks) % tickSizeTicks == 0`. `Instrument` enforces `minPriceTicks % tickSizeTicks == 0` so absolute and offset modulo checks always agree (`F-03`). |
+| `Quantity` | `long` (full signed 64-bit range internally) | `> 0`; against instrument: `minQuantity <= quantity <= maxQuantity` and `quantity % lotSize == 0`. |
+| `OrderSide` | enum | `BUY`, `SELL` |
 | `OrderType` | enum | `LIMIT`, `MARKET` |
-| `OrderStatus` | enum | `NEW`, `PARTIALLY_FILLED`, `FILLED`, `CANCELED`, `REJECTED` |
+| `TimeInForce` | enum | `GTC` (Good-Til-Canceled — required for `LIMIT` in v1), `IOC` (Immediate-Or-Cancel — required for `MARKET` in v1) (`F-07`) |
+| `OrderStatus` | enum (US spelling) | `NEW`, `PARTIALLY_FILLED`, `FILLED`, `CANCELED`, `REJECTED`. **No `OPEN` state:** `NEW` means accepted and resting on the book with `filledQty == 0`. Active/open orders are strictly `status IN ('NEW', 'PARTIALLY_FILLED')` (`F-02`). |
 | `InstrumentStatus` | enum | `ACTIVE`, `HALTED` |
-| `EngineSeq` | `long` | Strictly monotonic per instrument (`1, 2, 3, ...`) |
+| `EngineSeq` | `long` | Strictly monotonic per instrument (`1, 2, 3, ...`). Assigned to every **persisted** per-instrument command, including persisted `REJECTED` orders on known instruments (`F-11`). |
 | `EventType` | enum | `ORDER_ACCEPTED`, `ORDER_REJECTED`, `ORDER_PARTIALLY_FILLED`, `ORDER_FILLED`, `ORDER_CANCELED`, `TRADE_EXECUTED` |
-| `RejectReason` | enum | `UNKNOWN_INSTRUMENT`, `INSTRUMENT_HALTED`, `INVALID_PRICE`, `PRICE_NOT_ALIGNED`, `PRICE_OUT_OF_BAND`, `INVALID_QUANTITY`, `QUANTITY_NOT_ALIGNED`, `MARKET_ORDER_PRICE_FORBIDDEN`, `LIMIT_ORDER_PRICE_REQUIRED`, `NO_LIQUIDITY` (optional policy — see note below) |
+| `RejectReason` | enum (pre-book validation failures on **known** instruments) | `INSTRUMENT_HALTED`, `INVALID_PRICE`, `PRICE_NOT_ALIGNED`, `PRICE_OUT_OF_BAND`, `INVALID_QUANTITY`, `QUANTITY_NOT_ALIGNED`, `MARKET_ORDER_PRICE_FORBIDDEN`, `LIMIT_ORDER_PRICE_REQUIRED`, `TIME_IN_FORCE_NOT_SUPPORTED` |
+| `CancelReason` | enum (accepted orders transitioning to `CANCELED`) | `USER_REQUESTED`, `NO_LIQUIDITY` (`MARKET` with 0 fills), `UNFILLED_REMAINDER` (`MARKET` with `0 < filled < original`) (`F-07`) |
 
-> **Market order with zero opposing liquidity:** Under v1 IOC semantics, a `MARKET` order hitting an empty opposing book is **accepted and immediately canceled** with `filledQty = 0`, `canceledQty = originalQty`, status `CANCELED`, and cancel reason `NO_LIQUIDITY` (rather than failing validation, because the request was valid and no resting liquidity existed).
+> **Decimal-to-Tick Boundary Conversion (`F-03`):** Internal Java domain and engine types operate strictly on full 64-bit `long` ticks/lots — **never** artificially capped to JavaScript's `Number.MAX_SAFE_INTEGER`. Any decimal↔tick conversion at API/UI boundaries uses `BigDecimal` with the instrument's `tickScale` and `RoundingMode.UNNECESSARY` (rejecting sub-tick fractional inputs).
+
+> **Unknown Instrument Policy (`F-01`):** `UNKNOWN_INSTRUMENT` is **not** a persisted `Order` / `RejectReason` row because `orders.instrument_id` is a `NOT NULL REFERENCES instruments(instrument_id)` FK. Unknown symbols are rejected at the API/service layer with `404 INSTRUMENT_NOT_FOUND`, consume **no** `engineSeq`, and leave zero rows in `orders` or `order_events`.
+
+> **Market Order Semantics (`F-07`):** Every `MARKET` order has `timeInForce = IOC` and `priceTicks = null`. It can **never** occupy `NEW` or `PARTIALLY_FILLED`:
+> 1. **No liquidity:** Accepted → `CANCELED` (`filled=0, remaining=0, canceled=original, cancelReason=NO_LIQUIDITY`).
+> 2. **Partial liquidity:** Matches available levels → remaining qty canceled → `CANCELED` (`0 < filled < original, remaining=0, canceled=original-filled, cancelReason=UNFILLED_REMAINDER`).
+> 3. **Full liquidity:** Matches completely → `FILLED` (`filled=original, remaining=0, canceled=0`).
+
+> **No In-Place Amend / Replace (`F-08`):** v1 has no order modification endpoint. Canceling and re-submitting creates a brand-new `orderId`, `clientOrderId`, and higher `acceptedEngineSeq`, always losing FIFO time priority.
 
 ---
 
@@ -49,18 +69,35 @@ stateDiagram-v2
 
 **Terminal states:** `FILLED`, `CANCELED`, `REJECTED`. No transitions are legal out of any terminal state.
 
-### Conservation Invariant (Checked in Java & PostgreSQL)
+### Conservation Invariant (Checked in Java & PostgreSQL — `F-01`)
 
-For **every** persisted order:
+For every **accepted** order (`status != 'REJECTED'`):
 
 ```text
 original_qty == filled_qty + remaining_qty + canceled_qty
 ```
 
-- When `status IN ('NEW', 'PARTIALLY_FILLED')`: `remaining_qty > 0` and `canceled_qty == 0`.
+- When `status == 'NEW'` (resting, zero fills): `filled_qty == 0`, `remaining_qty == original_qty`, `canceled_qty == 0`.
+- When `status == 'PARTIALLY_FILLED'` (resting): `filled_qty > 0`, `remaining_qty > 0`, `canceled_qty == 0`, `filled_qty + remaining_qty == original_qty`.
 - When `status == 'FILLED'`: `filled_qty == original_qty`, `remaining_qty == 0`, `canceled_qty == 0`.
-- When `status == 'CANCELED'`: `remaining_qty == 0` and `canceled_qty > 0`.
-- When `status == 'REJECTED'`: `filled_qty == 0`, `remaining_qty == 0`, `canceled_qty == 0`.
+- When `status == 'CANCELED'`: `remaining_qty == 0`, `canceled_qty > 0`, `filled_qty + canceled_qty == original_qty`.
+- When `status == 'REJECTED'` (**excluded** from conservation sum because it never enters the book): `filled_qty == 0`, `remaining_qty == 0`, `canceled_qty == 0`.
+
+**Cross-order invariant:** Across all orders and executions for an instrument, `sum(buy.filledQty) == sum(sell.filledQty) == sum(execution.quantity)`.
+
+### Sequence & FIFO Immutability Rules (`F-09`, `F-11`)
+
+- **`acceptedEngineSeq` is immutable** once an order enters the book. Partial fills update `filledQty`, `remainingQty`, `status`, and `lastEngineSeq` — **never** `acceptedEngineSeq` (nor in the persistence `UPDATE ... SET` clause).
+- **Wall-clock timestamps never break ties.** Equal `Instant` values are ordered strictly by ascending `acceptedEngineSeq`.
+- **Persisted rejections on known instruments** consume a monotonic per-instrument `engineSeq` (keeping `orders.last_engine_seq NOT NULL CHECK (last_engine_seq > 0)` intact). Market-data/book consumers understand that `engineSeq` gaps between trades represent cancels or persisted rejections.
+
+### Event Payload Schema Versioning (`F-12`)
+
+Every `order_events.payload_json` document must include `"schemaVersion": 1` so future replay/migration tooling can evolve payload shapes safely.
+
+### Self-Trade Note (`F-13`)
+
+Self-matching is allowed in v1 when the same `trader_id` holds two distinct orders (`buy_order_id <> sell_order_id`). `executions` intentionally omits `buyer_trader_id` / `seller_trader_id` / `is_self_trade` columns in v1 to keep the table lean; analytics queries can join `orders` on `buy_order_id` and `sell_order_id`.
 
 ---
 

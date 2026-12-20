@@ -1,0 +1,11 @@
+# Production profile — strict HTTPS cookie flags & proxy forwarding behind internal app_net Caddy.
+server:
+  forward-headers-strategy: framework
+  servlet:
+    session:
+      cookie:
+        secure: true
+
+exchange:
+  auth:
+    cookie-secure: true

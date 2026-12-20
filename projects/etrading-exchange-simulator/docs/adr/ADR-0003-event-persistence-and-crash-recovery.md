@@ -1,6 +1,6 @@
 # ADR-0003: Single-Transaction PostgreSQL Persistence and Deterministic Recovery
 
-- **Status:** Proposed
+- **Status:** Accepted
 - **Date:** 2026-12-20
 - **Decision Drivers:** Zero dual-writes, ACID crash safety, simple operational footprint, provable consistency between book, orders, and executions.
 
@@ -15,7 +15,8 @@ For each command processed by an instrument's single-writer thread:
 2. Execute **one single ACID PostgreSQL transaction** inserting/updating the taker order, affected maker orders, `executions`, append-only `order_events`, and `instruments.last_engine_seq`.
 3. Only after `COMMIT` returns, finalize the in-memory delta and publish the immutable `OrderBookSnapshot`.
 4. On definitive rollback failure, revert the in-memory delta. On **ambiguous** commit errors (e.g., connection drop mid-commit), mark the partition `RECOVERING` and rebuild strictly from PostgreSQL before accepting new writes.
-5. On startup, keep readiness `DOWN` until each instrument rebuilds its book from active persisted orders (`status IN ('NEW','PARTIALLY_FILLED')` ordered by `accepted_engine_seq`) and `last_engine_seq`.
+5. On startup, keep readiness `DOWN` until each instrument rebuilds its book from active persisted orders (`status IN ('NEW','PARTIALLY_FILLED')` ordered by immutable `accepted_engine_seq`) and `last_engine_seq`. Partial-fill updates must **never** alter `accepted_engine_seq`, and `order_events.payload_json` includes `"schemaVersion": 1`.
+6. Persisted rejections on known instruments consume a monotonic per-instrument `engineSeq`; unknown symbols (`404`) are never persisted and consume no `engineSeq`.
 
 ## Alternatives Considered
 

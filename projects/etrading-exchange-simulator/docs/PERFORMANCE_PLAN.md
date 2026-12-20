@@ -51,7 +51,7 @@ Separate Maven module (`benchmarks/`) so JMH dependencies never ship in the prod
 - **Load generation hygiene:**
   - Prefer **open-loop** fixed-rate arrival pacing (to avoid coordinated omission hiding tail latency stalls).
   - Warm up JIT + HikariCP pool + PostgreSQL buffer cache before capturing steady-state windows.
-  - Capture PostgreSQL `pg_stat_statements`, lock waits, checkpoint/WAL rate, and JVM GC logs (`-Xlog:gc*:file=gc.log:time,uptime,level,tags`).
+  - Capture PostgreSQL `pg_stat_statements`, lock waits, checkpoint/WAL rate, HikariCP pending/active connection gauges (`F-10`: watch for read bursts starving writer commits), and JVM GC logs (`-Xlog:gc*:file=gc.log:time,uptime,level,tags`).
 
 ## 3. Initial Targets (To Validate in Milestone 4)
 

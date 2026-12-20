@@ -121,11 +121,24 @@ else
 fi
 
 # 6. Check no forbidden files (.env, keys, spreadsheets) exist in repo tree
-forbidden=$(find . -not -path './.git/*' \( -name '.env' -o -name '.env.local' -o -name '*.pem' -o -name '*.key' -o -name '*.xlsx' -o -name '*.xls' \))
+# Narrowly scoped allowlist: projects/etrading-exchange-simulator/docs/PRODUCT_BACKLOG.xlsx (GAP-05)
+ALLOWLIST_XLSX="./projects/etrading-exchange-simulator/docs/PRODUCT_BACKLOG.xlsx"
+forbidden=$(find . -not -path './.git/*' \
+  \( -name '.env' -o -name '.env.local' -o -name '*.pem' -o -name '*.key' -o -name '*.xlsx' -o -name '*.xls' \) \
+  ! -path "$ALLOWLIST_XLSX")
 if [ -z "$forbidden" ]; then
-  ok "no forbidden secret/data files present"
+  ok "no forbidden secret/data files present (PRODUCT_BACKLOG.xlsx allowlisted)"
 else
   fail "forbidden files detected: $forbidden"
+fi
+
+# 6b. Regression check: verify global *.xlsx ignore rule still blocks other Excel files
+if command -v git >/dev/null 2>&1 && [ -d .git ]; then
+  if git check-ignore -q "other/private.xlsx" && ! git check-ignore -q "projects/etrading-exchange-simulator/docs/PRODUCT_BACKLOG.xlsx"; then
+    ok "gitignore regression: blocks other *.xlsx while allowing PRODUCT_BACKLOG.xlsx"
+  else
+    fail "gitignore regression failed for *.xlsx rules"
+  fi
 fi
 
 # 7. Lightweight secret-pattern scan (excludes validator itself)
@@ -139,7 +152,7 @@ fi
 
 # 8. Check relative Markdown links resolve to existing files/directories
 BROKEN_LINKS=0
-md_files=$(find . -not -path './.git/*' -name '*.md' | sort)
+md_files=$(find . -not -path './.git/*' -not -path '*/node_modules/*' -not -path '*/target/*' -not -path '*/dist/*' -name '*.md' | sort)
 for md in $md_files; do
   md_dir=$(dirname "$md")
   # Extract inline markdown links matching ](target)

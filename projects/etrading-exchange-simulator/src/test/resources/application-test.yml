@@ -1,0 +1,8 @@
+spring:
+  flyway:
+    enabled: false
+
+logging:
+  level:
+    root: WARN
+    com.nischay.exchange: INFO

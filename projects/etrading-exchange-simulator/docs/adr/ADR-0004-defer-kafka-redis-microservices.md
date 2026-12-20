@@ -1,6 +1,6 @@
 # ADR-0004: Defer Kafka, Redis, and Microservices in v1
 
-- **Status:** Proposed
+- **Status:** Accepted
 - **Date:** 2026-12-20
 - **Decision Drivers:** Simplicity, learning focus on core trading correctness, low local operational overhead.
 

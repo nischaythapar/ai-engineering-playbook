@@ -1,6 +1,6 @@
 # ADR-0002: Integer Tick and Lot Arithmetic
 
-- **Status:** Proposed
+- **Status:** Accepted
 - **Date:** 2026-12-20
 - **Decision Drivers:** Exact financial arithmetic, deterministic comparisons, low GC allocation, PostgreSQL portability.
 
@@ -21,6 +21,6 @@ Represent all prices as exact integer **`long priceTicks`** and all quantities a
 
 ## Consequences
 
-- **Positive:** Exact comparison/equality semantics, zero rounding bugs, minimal heap overhead, native `BIGINT` indexing in PostgreSQL.
-- **Negative:** Clients must convert display decimals using `tickScale` (e.g., `10050` with `tickScale=2` → `100.50`). Must guard against `long` overflow when computing notional (`Math.multiplyExact` or `BigInteger`/`BigDecimal` if notional is ever computed).
-- **Verification:** Instrument tests covering `tickScale=2, tickSize=1` (`ACME`), `tickScale=2, tickSize=5` (`NOVA`), and `tickScale=3, lotSize=10` (`KITE`).
+- **Positive:** Exact comparison/equality semantics, zero rounding bugs, minimal heap overhead, native `BIGINT` indexing in PostgreSQL, full signed 64-bit `long` range internally (never artificially constrained to JS safe integers in Java).
+- **Negative:** Clients convert display decimals using `tickScale` (`BigDecimal` with `RoundingMode.UNNECESSARY` at API/UI boundaries). Guard arithmetic with `Math.addExact` / `Math.multiplyExact`. API JSON integers stay safe while instrument limits fit within `9_007_199_254_740_991`; future larger instruments require string serialization under `/v2`.
+- **Verification:** Instrument tests covering `minPriceTicks % tickSizeTicks == 0`, `(priceTicks - minPriceTicks) % tickSizeTicks == 0`, `Math.addExact` overflow guards, and `ACME` (`tickScale=2, tickSize=1`), `NOVA` (`tickScale=2, tickSize=5`), `KITE` (`tickScale=3, lotSize=10`).

@@ -27,6 +27,7 @@ application-secrets.*
 # Personal and private local data
 private-data/
 *.xlsx
+!projects/etrading-exchange-simulator/docs/PRODUCT_BACKLOG.xlsx
 *.xls
 *.csv.local
 *.dump

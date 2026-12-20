@@ -1,6 +1,6 @@
 # ADR-0001: Single-Writer Per-Instrument Matching Architecture
 
-- **Status:** Proposed
+- **Status:** Accepted
 - **Date:** 2026-12-20
 - **Decision Drivers:** Deterministic price-time priority, zero race conditions, auditability, simple concurrency reasoning, bounded backpressure.
 

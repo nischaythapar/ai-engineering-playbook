@@ -1,6 +1,6 @@
 # Electronic Trading Exchange Simulator
 
-**Status:** Specification complete — awaiting approval before application implementation.
+**Status:** Milestone 1 (Project Foundation) complete — ready for Milestone 2 (Domain Model).
 
 > [!IMPORTANT]
 > **Educational Engineering Simulator Only.**
@@ -45,9 +45,9 @@ A deterministic, single-node (modular monolith) simulated continuous limit order
 | [docs/SECURITY_THREAT_MODEL.md](./docs/SECURITY_THREAT_MODEL.md) | Threat model, educational guardrails, abuse & logging controls |
 | [docs/adr/](./docs/adr/) | Architecture Decision Records (`ADR-0001` through `ADR-0005`) |
 
-## Planned Local Development Workflow (Once Implemented)
+## Local Development Workflow
 
-No application source code exists yet. Once Milestone 1 implementation is approved, the project will support:
+Milestone 1 foundation is in place (Maven, Spring Boot 3.3.5, Java 21, Flyway SQL migrations, Docker Compose, GitHub Actions CI):
 
 ```sh
 # 1. Start local PostgreSQL

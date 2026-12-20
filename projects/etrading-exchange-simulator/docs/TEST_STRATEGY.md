@@ -1,6 +1,6 @@
 # Test Strategy — eTrading Exchange Simulator
 
-**Status:** Proposed (v1.0)
+**Status:** Approved for Milestone 2 (v1.1 — incorporates all 14 design-review test cases)
 **Goal:** Prove exchange correctness, determinism, idempotency, concurrency safety, and crash recovery — not chase vanity line-coverage numbers.
 
 ---
@@ -32,7 +32,7 @@
 - FIFO priority: 3 resting orders at same price (`seq=1,2,3`); incoming fill matches `seq=1`, then `seq=2`, leaving `seq=3` untouched.
 - `MARKET` order full fill, partial fill with remainder canceled (`UNFILLED_REMAINDER`), and empty book (`CANCELED`, `NO_LIQUIDITY`).
 - Cancel `NEW` order, cancel `PARTIALLY_FILLED` order (preserves `filledQty`), cancel already-`FILLED`/`CANCELED`/`REJECTED` (`409`).
-- Rejections: halted instrument, unknown symbol, misaligned tick (`NOVA` tick=5), misaligned lot (`KITE` lot=10), out-of-band price, `MARKET` with priceTicks, `LIMIT` without priceTicks.
+- Rejections: halted instrument (`422` persisted `REJECTED`), unknown symbol (`404` unpersisted), misaligned tick (`NOVA` tick=5), misaligned lot (`KITE` lot=10), out-of-band price, `MARKET` with priceTicks, `LIMIT` without priceTicks.
 
 ### 2.2 Property-Based Invariants (jqwik — log random seed!)
 Generate sequences of 1–500 random commands (`LIMIT`, `MARKET`, `CANCEL`) across a tight price range (forces frequent crosses, sweeps, and partial fills). Assert after **every** command:
@@ -62,7 +62,26 @@ Generate sequences of 1–500 random commands (`LIMIT`, `MARKET`, `CANCEL`) acro
 - Simulate ambiguous commit timeout (commit actually succeeds on PG, client sees timeout) → verify partition transitions to `RECOVERING`, rebuilds from PG, and subsequent retry with same `clientOrderId` returns original committed order (no duplicate execution).
 - Restart Spring context against populated Testcontainers PostgreSQL → verify readiness stays `DOWN` until recovery finishes, then serves identical book snapshot.
 
-## 3. Contract & Regression Rules
+## 3. Design-Review Mandatory Correctness Tests (`MILESTONE-2-DESIGN-REVIEW.md`)
+
+All 14 cases below are mandatory and must not be deferred:
+
+1. **Invalid state transitions (Unit, M2):** Attempt `FILLED -> CANCELED`, `FILLED -> PARTIALLY_FILLED`, `CANCELED -> FILLED`, `CANCELED -> PARTIALLY_FILLED`, `REJECTED -> NEW`, `REJECTED -> CANCELED`, `applyFill(0)`, `applyFill(-1)`, `applyFill(remaining + 1)` — all must throw domain exceptions without mutating state.
+2. **Quantity conservation boundaries (Unit + Property, M2/M3):** Partial fill reducing `remaining` to `1` then final fill to `0`; cancel immediately after partial fill; market order sweeping 10 levels with 1 lot remaining canceled (`UNFILLED_REMAINDER`).
+3. **Arithmetic overflow & instrument-bound validation (Unit, M2):** `filledQty + deltaQty` near `Long.MAX_VALUE` throws `ArithmeticException` (via `Math.addExact`); `PriceLevel.totalQty` summing large orders guards overflow; `Instrument` rejects `minPriceTicks > maxPriceTicks`, `tickSizeTicks <= 0`, `lotSize <= 0`, and `minPriceTicks % tickSizeTicks != 0`. (Internal Java domain accepts full signed 64-bit `long` — API JSON boundary tests verify safe-integer limits separately.)
+4. **Instrument-specific tick/lot alignment & decimal conversion (Unit, M2/M5):** `NOVA` (`tickScale=2, tickSize=5`) accepts `505` and rejects `503`; `KITE` (`tickScale=3, lotSize=10`) accepts `20` and rejects `15`; boundary `BigDecimal` converter rejects sub-tick inputs (`10.005` at scale `2`) via `RoundingMode.UNNECESSARY`.
+5. **Equal-timestamp FIFO tie-breaking (Unit, M3):** Inject fixed `Clock` returning the **same `Instant`** for 5 resting orders at identical price; verify strict FIFO fill order by `acceptedEngineSeq`.
+6. **Priority immutability & cancel-resubmit loss (Unit, M3):** Maker A (`seq=1`, qty `100`) partially filled for `20` stays ahead of Maker B (`seq=2`); canceling A and submitting C at the same price places C **behind** B.
+7. **Market order never rests (Property, M3):** Across 1,000 random jqwik command sequences, assert zero `MARKET` orders ever appear in `OrderBook` or hold `NEW` / `PARTIALLY_FILLED` status.
+8. **`UNKNOWN_INSTRUMENT` rejection (Service/API, M5):** Confirm `404 INSTRUMENT_NOT_FOUND`, zero row inserted into `orders`, and zero `engineSeq` consumed.
+9. **Rejected order idempotent replay (Integration, M4/M5):** Submit domain-rejected order on a known instrument (`422`), replay identical payload → `422` + `Idempotent-Replay: true` + same `orderId`; replay with changed price → `409 IDEMPOTENCY_PAYLOAD_MISMATCH`.
+10. **Self-match behavior (Unit + Integration, M3/M4):** Same `traderId` submits opposing crossing orders (`orderId A != orderId B`) → deterministic match succeeds and satisfies `buy_order_id <> sell_order_id`.
+11. **`accepted_engine_seq` immutability across restart (Integration, M4):** Maker partially filled, server restarted from PostgreSQL → maker keeps original FIFO slot ahead of newer resting orders at the same price.
+12. **Replay determinism on IDs & snapshots (Property, M3):** Run identical command sequence through two fresh engines; assert identical deterministic `orderId`, `tradeId`, `engineSeq`, `fillIndex`, prices, quantities, and final `OrderBookSnapshot`.
+13. **Concurrent cancel-vs-fill with timeout retry (Concurrency, M4/M5):** Simulate retry of `cancel` after server success; assert deterministic state, no negative `remainingQty`, and `409 ORDER_NOT_CANCELABLE` directing client to inspect `GET /v1/orders/{orderId}`.
+14. **Multi-instrument isolation (Concurrency, M4):** Flood `ACME` queue to `429 INGRESS_QUEUE_FULL` while submitting orders to `NOVA`; verify `NOVA` continues accepting and matching cleanly.
+
+## 4. Contract & Regression Rules
 
 - Every API endpoint response is asserted against documented field names, numeric types, `errorCode`, and `X-Correlation-Id` echo.
 - Every confirmed bug requires a regression test proven to **fail before the fix** and **pass after**.
